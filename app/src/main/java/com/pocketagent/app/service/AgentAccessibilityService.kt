@@ -198,7 +198,7 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         preferences = AgentPreferences(this)
         secretVault = SecretVault(this)
-        localEngine = LocalLiteRtEngine(this)
+        localEngine = LocalLiteRtEngine.getShared(this)
         cloudRestClients = CloudRestClients()
         brainRouter = AgentBrainRouter(localEngine, cloudRestClients, secretVault, preferences)
         memoryDb = MemoryVaultDb.get(this)
@@ -249,14 +249,6 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
         voiceController = null
 
         runCatching { screenshotExecutor.shutdownNow() }
-        val engineToShutdown = if (::localEngine.isInitialized) localEngine else null
-        if (engineToShutdown != null) {
-            Thread({
-                kotlinx.coroutines.runBlocking {
-                    runCatching { engineToShutdown.shutdown() }
-                }
-            }, "Nexus-Engine-Shutdown").start()
-        }
 
         serviceScope.cancel()
         serviceLifecycleOwner?.onDestroy()
@@ -278,10 +270,11 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
             memoryDb = memoryDb,
             onSpeak = { text -> voiceController?.speak(text) },
             onRequestApproval = { approval ->
-                // Always expand overlay so Tier-2 confirmation card is visible to the user
+                // Always expand overlay so sensitive confirmation card is visible to the user
                 triggerExpandOverlay()
                 requestApprovalHandler?.invoke(approval)
             },
+            requireSensitiveApproval = { currentSettings.requireSensitiveApproval },
         )
 
         // 1. Floating Bubble (NO FLAG_KEEP_SCREEN_ON so battery isn't drained while idle)
@@ -325,8 +318,8 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
 
         val ringDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.argb(180, 18, 22, 34))
-            setStroke((2.5f * density).toInt(), Color.argb(160, 99, 179, 237))
+            setColor(Color.argb(225, 30, 41, 59))
+            setStroke((2.5f * density).toInt(), Color.argb(220, 125, 211, 252))
         }
         bubbleRingDrawable = ringDrawable
 
@@ -620,8 +613,8 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
         val lines = mutableListOf<String>()
         var nodeId = 1
         var visited = 0
-        val maxNodes = 450
-        val maxDepth = 24
+        val maxNodes = 220
+        val maxDepth = 20
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > maxDepth || visited >= maxNodes) return
@@ -638,7 +631,7 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
                 indexedNodes[nodeId] = node
             }
 
-            if (!label.isNullOrBlank() && lines.size < 120) {
+            if (!label.isNullOrBlank() && lines.size < 55) {
                 val bounds = Rect()
                 runCatching { node.getBoundsInScreen(bounds) }
                 val centerX = (bounds.left + bounds.right) / 2f
@@ -1045,7 +1038,7 @@ fun AgentOverlayPanel(
                 "set_timer", "set_alarm", "create_keep_note", "go_home", "go_back",
                 "open_recents", "open_notifications", "open_quick_settings", "take_screenshot",
             )
-            val awaitingApproval = call.tool in setOf("click_node", "click_text", "send_notification_reply", "lock_screen_timer")
+            val awaitingApproval = result.startsWith("Awaiting your approval")
 
             if (!awaitingApproval) {
                 if (call.tool in autoCollapseTools) {
@@ -1090,59 +1083,37 @@ fun AgentOverlayPanel(
                 activeJob = serviceScope.launch {
                     try {
                         val history = mutableListOf<String>()
-                        val maxSteps = 5
+                        val maxSteps = 4
                         var step = 1
                         var finalSummary = ""
                         var hadError = false
+                        val needsScreenContext = Regex(
+                            """\b(screen|this|summarize|summary|reply|replies|message|chat|page|button|tap|click|scroll|read|visible|here|whatsapp|email)\b""",
+                            RegexOption.IGNORE_CASE,
+                        ).containsMatchIn(userGoal)
 
                         val sysPrompt = """
-                            You are Nexus, an autonomous Android on-device assistant.
-                            Available tools (output ONLY JSON when calling a tool):
-                            {"tool": "<name>", "args": {"<arg>": "<value>"}}
-                            Tools:
-                            - open_app(name)
-                            - open_settings(section)
-                            - create_keep_note(title, content)
-                            - open_maps(query)
-                            - web_search(query)
-                            - dial_number(number)
-                            - draft_calendar_event(title, location)
-                            - set_timer(seconds, label)
-                            - set_alarm(hour, minute, label)
-                            - toggle_flashlight(enabled)
-                            - adjust_volume(direction: up|down|mute|unmute)
-                            - take_photo_timer(seconds)
-                            - close_camera_timer(seconds)
-                            - take_screenshot()
-                            - get_device_status()
-                            - read_notifications()
-                            - get_latest_otp()
-                            - send_notification_reply(sender_key, message)
-                            - save_memory(tag, content)
-                            - search_memory(query)
-                            - list_memories()
-                            - copy_to_clipboard(text)
-                            - read_clipboard()
-                            - scroll_down(), scroll_up(), go_home(), go_back()
-                            - click_node(node_id), click_text(text), inject_text(text)
-                            - dismiss_overlay()
-                            When done or if no tool is needed, output JSON:
-                            {"tool": "finish", "args": {"summary": "<concise plain text answer>"}}
+                            You are Nexus, a fast Android assistant.
+                            Reply ONLY with one JSON object:
+                            {"tool":"<name>","args":{...}}
+                            Tools: open_app(name), open_settings(section), create_keep_note(title,content), open_maps(query), web_search(query), dial_number(number), draft_calendar_event(title,location), set_timer(seconds,label), set_alarm(hour,minute,label), toggle_flashlight(enabled), adjust_volume(direction), take_photo_timer(seconds), close_camera_timer(seconds), take_screenshot(), get_device_status(), read_notifications(), get_latest_otp(), send_notification_reply(sender_key,message), save_memory(tag,content), search_memory(query), list_memories(), copy_to_clipboard(text), read_clipboard(), scroll_down(), scroll_up(), go_home(), go_back(), click_node(node_id), click_text(text), inject_text(text), dismiss_overlay().
+                            When done: {"tool":"finish","args":{"summary":"<short plain answer>"}}
                         """.trimIndent()
 
                         while (step <= maxSteps) {
-                            val freshTranscript = onScrapeTranscript()
+                            val includeScreen = needsScreenContext || step >= 2
+                            val freshTranscript = if (includeScreen) onScrapeTranscript() else ""
                             val pkg = onGetForegroundPackage()
                             val fullPrompt = buildString {
                                 appendLine("Goal: $userGoal")
-                                appendLine("Foreground App: $pkg")
-                                appendLine("Step $step of $maxSteps")
+                                if (pkg.isNotBlank()) appendLine("App: $pkg")
+                                appendLine("Step $step/$maxSteps")
                                 if (freshTranscript.isNotBlank()) {
-                                    appendLine("Screen Context:")
+                                    appendLine("Screen:")
                                     appendLine(freshTranscript)
                                 }
                                 if (history.isNotEmpty()) {
-                                    appendLine("Action History:")
+                                    appendLine("History:")
                                     history.forEach { appendLine(it) }
                                 }
                             }
@@ -1182,7 +1153,7 @@ fun AgentOverlayPanel(
                                             if (step == maxSteps) {
                                                 finalSummary = "Completed steps:\n${history.joinToString("\n")}"
                                             } else {
-                                                delay(1100)
+                                                delay(450)
                                             }
                                             step++
                                         }

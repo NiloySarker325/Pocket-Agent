@@ -153,6 +153,20 @@ class LocalCommandParserTest {
     }
 
     @Test
+    fun `strips polite conversational prefixes for fast local routing`() {
+        val openSettings = LocalCommandParser.parse("Hey Nexus, can you please open settings?")
+        assertEquals("open_settings", openSettings?.tool)
+
+        val flashlight = LocalCommandParser.parse("Could you just turn on the flashlight please")
+        assertEquals("toggle_flashlight", flashlight?.tool)
+        assertEquals("true", flashlight?.args?.get("enabled"))
+
+        val app = LocalCommandParser.parse("Okay Nexus go ahead and open YouTube")
+        assertEquals("open_app", app?.tool)
+        assertEquals("YouTube", app?.args?.get("name"))
+    }
+
+    @Test
     fun `returns null for complex open-ended prompts`() {
         assertNull(LocalCommandParser.parse("Summarize the key information visible on screen."))
         assertNull(LocalCommandParser.parse("Suggest 3 short reply ideas for this conversation"))

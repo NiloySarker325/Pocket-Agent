@@ -9,6 +9,7 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.pocketagent.app.data.AgentRuntimeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -109,18 +110,21 @@ class LocalLiteRtEngine(private val context: Context) {
                 listOf("CPU" to Backend.CPU())
             }
 
+            val attempts = mutableListOf<String>()
             for ((name, backend) in backends) {
-                val loaded = tryInitialize(file, backend, name)
-                if (loaded) {
+                val err = tryInitialize(file, backend, name)
+                if (err == null) {
                     lastError = null
                     return@withLock true
                 }
+                attempts += "$name: $err"
             }
+            lastError = summarizeErrors(attempts)
             false
         }
     }
 
-    private fun tryInitialize(file: File, backend: Backend, backendName: String): Boolean {
+    private fun tryInitialize(file: File, backend: Backend, backendName: String): String? {
         return try {
             val config = EngineConfig(
                 modelPath = file.absolutePath,
@@ -135,12 +139,43 @@ class LocalLiteRtEngine(private val context: Context) {
             initializedPath = file.absolutePath
             activeBackendName = backendName
             Log.i(TAG, "Loaded local model ${file.name} on $backendName")
-            true
+            null
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to initialize ${file.name} on $backendName: ${t.message}")
-            lastError = "$backendName init failed: ${t.message ?: t::class.java.simpleName}"
-            false
+            val raw = t.message ?: t::class.java.simpleName
+            Log.w(TAG, "Failed to initialize ${file.name} on $backendName: $raw", t)
+            AgentRuntimeState.recordLog(
+                source = "Model-$backendName",
+                command = "Init ${file.name}",
+                result = raw,
+                isError = true,
+            )
+            raw
         }
+    }
+
+    private fun summarizeErrors(attempts: List<String>): String {
+        val combined = attempts.joinToString("\n").lowercase()
+        val hint = when {
+            combined.contains("out of memory") || combined.contains("oom") || combined.contains("bad_alloc") ->
+                "Not enough free RAM to load this model. Close background apps or try a smaller model."
+            combined.contains("opencl") ->
+                "OpenCL GPU driver unavailable; CPU initialization also failed."
+            combined.contains("not accelerated") ->
+                "Model contains ops unsupported by the selected backend."
+            combined.contains("unknown file format") || combined.contains("model_resources") ->
+                "Model file looks corrupted or incomplete. Delete and download it again."
+            combined.contains("litert_compiled_model") || combined.contains("failed to create engine") ->
+                "Could not compile this model on your device. Try closing background apps, or delete & re-download the file."
+            else ->
+                "Could not initialize this model on your device."
+        }
+        val firstLine = attempts.firstOrNull()
+            ?.substringBefore("[third_party")
+            ?.replace('\n', ' ')
+            ?.trim()
+            ?.take(120)
+            .orEmpty()
+        return if (firstLine.isNotBlank()) "$hint\n($firstLine)" else hint
     }
 
     /**
@@ -215,5 +250,14 @@ class LocalLiteRtEngine(private val context: Context) {
 
     companion object {
         private const val TAG = "NexusLiteRT"
+        @Volatile private var sharedInstance: LocalLiteRtEngine? = null
+
+        /** Shared process-wide engine so warming up in the dashboard keeps the overlay instant. */
+        fun getShared(context: Context): LocalLiteRtEngine =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: LocalLiteRtEngine(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
     }
 }

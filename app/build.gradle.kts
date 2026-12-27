@@ -42,8 +42,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
-    // On-Device LLM (LiteRT-LM)
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
+    // On-Device LLM (LiteRT-LM 0.19.1 supports Gemma 4 TFLiteWeights while staying Java 21 / AGP 8 compatible)
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 
     // Cloud REST + JSON
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

@@ -104,8 +104,29 @@ class ModelCatalogTest {
     }
 
     @Test
+    fun `installed model does not double subtract storage`() {
+        val tight = DeviceHardwareSpecs(
+            deviceName = "Pixel 7 Pro",
+            sdkInt = 35,
+            totalRamBytes = 11_200_000_000L * 1074 / 1000,
+            availableRamBytes = 4L * gib,
+            totalStorageBytes = 118L * gb,
+            availableStorageBytes = 2L * gb,
+            primaryAbi = "arm64-v8a",
+            is64Bit = true,
+        )
+        val gemma2b = ModelCatalog.models.first { it.id == "gemma-4-e2b" }
+        val notInstalled = ModelCatalog.evaluateCompatibility(gemma2b, tight, isInstalled = false)
+        assertFalse(notInstalled.hasEnoughStorage)
+
+        val installed = ModelCatalog.evaluateCompatibility(gemma2b, tight, isInstalled = true)
+        assertTrue(installed.hasEnoughStorage)
+        assertFalse(installed.summary.contains("after download"))
+    }
+
+    @Test
     fun `formats bytes cleanly in MB and GB`() {
         assertEquals("347 MB", ModelCatalog.formatBytes(347_251_840L))
-        assertEquals("2.59 GB", ModelCatalog.formatBytes(2_588_147_712L))
+        assertEquals("2.48 GB", ModelCatalog.formatBytes(2_481_831_936L))
     }
 }

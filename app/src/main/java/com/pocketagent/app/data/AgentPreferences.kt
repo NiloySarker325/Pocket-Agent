@@ -25,7 +25,8 @@ data class AgentSettings(
     val cloudFallbackEnabled: Boolean = true,
     val preferOfflineSpeech: Boolean = true,
     val preferGpuForLocalModel: Boolean = true,
-    val bubbleAlpha: Float = 0.72f,
+    val requireSensitiveApproval: Boolean = true,
+    val bubbleAlpha: Float = 0.85f,
     val localModelFileName: String = "",
     val geminiModelName: String = "gemini-3.5-flash-lite",
     val openAiModelName: String = "gpt-4o-mini",
@@ -41,6 +42,7 @@ class AgentPreferences(private val context: Context) {
         val CLOUD_FALLBACK = booleanPreferencesKey("cloud_fallback_enabled")
         val PREFER_OFFLINE_SPEECH = booleanPreferencesKey("prefer_offline_speech")
         val PREFER_GPU = booleanPreferencesKey("prefer_gpu_local_model")
+        val REQUIRE_SENSITIVE_APPROVAL = booleanPreferencesKey("require_sensitive_approval")
         val BUBBLE_ALPHA = floatPreferencesKey("bubble_alpha")
         val LOCAL_MODEL_FILE = stringPreferencesKey("local_model_file_name")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model_name")
@@ -58,7 +60,8 @@ class AgentPreferences(private val context: Context) {
             cloudFallbackEnabled = prefs[Keys.CLOUD_FALLBACK] ?: true,
             preferOfflineSpeech = prefs[Keys.PREFER_OFFLINE_SPEECH] ?: true,
             preferGpuForLocalModel = prefs[Keys.PREFER_GPU] ?: true,
-            bubbleAlpha = (prefs[Keys.BUBBLE_ALPHA] ?: 0.72f).coerceIn(0.25f, 1.0f),
+            requireSensitiveApproval = prefs[Keys.REQUIRE_SENSITIVE_APPROVAL] ?: true,
+            bubbleAlpha = (prefs[Keys.BUBBLE_ALPHA] ?: 0.85f).coerceIn(0.25f, 1.0f),
             localModelFileName = prefs[Keys.LOCAL_MODEL_FILE].orEmpty(),
             geminiModelName = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-3.5-flash-lite",
             openAiModelName = prefs[Keys.OPENAI_MODEL]?.takeIf { it.isNotBlank() } ?: "gpt-4o-mini",
@@ -91,6 +94,10 @@ class AgentPreferences(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.PREFER_GPU] = enabled }
     }
 
+    suspend fun setRequireSensitiveApproval(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.REQUIRE_SENSITIVE_APPROVAL] = enabled }
+    }
+
     suspend fun setBubbleAlpha(alpha: Float) {
         context.settingsDataStore.edit { it[Keys.BUBBLE_ALPHA] = alpha.coerceIn(0.25f, 1.0f) }
     }
@@ -104,7 +111,7 @@ class AgentPreferences(private val context: Context) {
  * Process-wide reactive telemetry and command log (no Context or Service references).
  */
 object AgentRuntimeState {
-    private const val MAX_LOGS = 40
+    private const val MAX_LOGS = 200
 
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
@@ -136,8 +143,8 @@ object AgentRuntimeState {
     fun recordLog(source: String, command: String, result: String, isError: Boolean = false) {
         val entry = AgentLogEntry(
             source = source,
-            command = command.take(200),
-            result = result.take(400),
+            command = command.take(240),
+            result = result.take(2000),
             isError = isError,
         )
         _logs.update { current -> (listOf(entry) + current).take(MAX_LOGS) }

@@ -50,15 +50,21 @@ object LocalCommandParser {
     private val copyClipboardRegex = Regex("""^copy\s+(.+?)(?:\s+to\s+clipboard)?$""", RegexOption.IGNORE_CASE)
     private val readClipboardRegex = Regex("""^(?:what(?:'s|\s+is)\s+(?:in|on)\s+(?:my\s+)?clipboard|read\s+(?:my\s+)?clipboard)$""", RegexOption.IGNORE_CASE)
     private val statusRegex = Regex("""^(?:battery(?:\s+level|\s+status)?|what(?:'s|\s+is)\s+(?:my\s+)?battery|device\s+status|what\s+time\s+is\s+it|what(?:'s|\s+is)\s+the\s+(?:time|date)|current\s+(?:time|date))$""", RegexOption.IGNORE_CASE)
-    private val settingsShortcutRegex = Regex("""^(?:open\s+|turn\s+(?:on|off)\s+|toggle\s+)?(wifi|wi-fi|bluetooth|display|sound|battery|location|storage|airplane\s+mode)(?:\s+settings)?$""", RegexOption.IGNORE_CASE)
+    private val settingsShortcutRegex = Regex("""^(?:open\s+|turn\s+(?:on|off)\s+|toggle\s+)?(wifi|wi-fi|bluetooth|display|sound|battery|location|storage|airplane\s+mode|settings)(?:\s+settings)?$""", RegexOption.IGNORE_CASE)
+
+    private val politePrefixRegex = Regex(
+        """^(?:(?:hey|ok|okay|yo)\s+)?(?:nexus[,\s]+)?(?:(?:can|could|would|will)\s+you\s+|please\s+|just\s+|help\s+me\s+|go\s+ahead\s+and\s+)*""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val politeSuffixRegex = Regex("""[,\s]+please$""", RegexOption.IGNORE_CASE)
 
     fun parse(rawTranscript: String): AgentToolCall? {
         val text = rawTranscript.trim()
-            .removePrefix("nexus ")
-            .removePrefix("hey nexus ")
-            .removePrefix("ok nexus ")
+            .replaceFirst(politePrefixRegex, "")
             .trim()
             .trimEnd('.', '!', '?')
+            .replace(politeSuffixRegex, "")
+            .trim()
 
         if (text.isBlank()) return null
 

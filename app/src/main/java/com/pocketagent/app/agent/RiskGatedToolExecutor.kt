@@ -51,7 +51,13 @@ class RiskGatedToolExecutor(
     private val memoryDb: MemoryVaultDb,
     private val onSpeak: (String) -> Unit,
     private val onRequestApproval: (PendingApproval) -> Unit,
+    private val requireSensitiveApproval: () -> Boolean = { true },
 ) {
+    private val sensitiveActionKeywords = Regex(
+        """\b(pay|buy|purchase|checkout|place order|send money|transfer|wire|delete|erase|remove account|uninstall|factory reset|format|wipe|confirm payment|authorize)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val riskPolicy = mapOf(
         // Tier 0: Read-only / non-destructive
         "search_memory" to RiskTier.TIER_0_READ_ONLY,
@@ -61,7 +67,7 @@ class RiskGatedToolExecutor(
         "get_device_status" to RiskTier.TIER_0_READ_ONLY,
         "read_clipboard" to RiskTier.TIER_0_READ_ONLY,
         "dismiss_overlay" to RiskTier.TIER_0_READ_ONLY,
-        // Tier 1: Reversible local actions
+        // Tier 1: Autonomous actions (no prompt needed)
         "save_memory" to RiskTier.TIER_1_REVERSIBLE,
         "open_app" to RiskTier.TIER_1_REVERSIBLE,
         "open_settings" to RiskTier.TIER_1_REVERSIBLE,
@@ -86,16 +92,28 @@ class RiskGatedToolExecutor(
         "inject_text" to RiskTier.TIER_1_REVERSIBLE,
         "take_photo_timer" to RiskTier.TIER_1_REVERSIBLE,
         "close_camera_timer" to RiskTier.TIER_1_REVERSIBLE,
-        // Tier 2: Hard Approval Gate
-        "click_node" to RiskTier.TIER_2_REQUIRES_OK,
-        "click_text" to RiskTier.TIER_2_REQUIRES_OK,
+        "click_node" to RiskTier.TIER_1_REVERSIBLE,
+        "click_text" to RiskTier.TIER_1_REVERSIBLE,
+        "lock_screen_timer" to RiskTier.TIER_1_REVERSIBLE,
+        // Tier 2: Sensitive outbound actions only
         "send_notification_reply" to RiskTier.TIER_2_REQUIRES_OK,
-        "lock_screen_timer" to RiskTier.TIER_2_REQUIRES_OK,
     )
 
+    private fun needsApproval(call: AgentToolCall): Boolean {
+        val baseTier = riskPolicy[call.tool] ?: RiskTier.TIER_2_REQUIRES_OK
+        if (baseTier == RiskTier.TIER_2_REQUIRES_OK) {
+            return if (call.tool == "send_notification_reply") requireSensitiveApproval() else true
+        }
+        // Still pause if a UI tap specifically targets a payment or destructive button
+        if (call.tool == "click_text" && requireSensitiveApproval()) {
+            val target = call.args["text"].orEmpty()
+            if (sensitiveActionKeywords.containsMatchIn(target)) return true
+        }
+        return false
+    }
+
     suspend fun dispatch(call: AgentToolCall): String {
-        val tier = riskPolicy[call.tool] ?: RiskTier.TIER_2_REQUIRES_OK
-        if (tier == RiskTier.TIER_2_REQUIRES_OK) {
+        if (needsApproval(call)) {
             val summary = formatApprovalSummary(call)
             onRequestApproval(
                 PendingApproval(
@@ -114,7 +132,9 @@ class RiskGatedToolExecutor(
         return runCatching {
             executeInternal(call)
         }.getOrElse { err ->
-            "Action '${call.tool}' failed: ${err.localizedMessage ?: err::class.java.simpleName}"
+            val msg = "Action '${call.tool}' failed: ${err.localizedMessage ?: err::class.java.simpleName}"
+            AgentRuntimeState.recordLog("Action", call.tool, msg, isError = true)
+            msg
         }
     }
 

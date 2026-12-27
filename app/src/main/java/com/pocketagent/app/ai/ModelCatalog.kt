@@ -154,7 +154,7 @@ object ModelCatalog {
             tagline = "Best overall phone assistant",
             repo = "litert-community/gemma-4-E2B-it-litert-lm",
             fileName = "gemma-4-E2B-it.litertlm",
-            sizeBytes = 2_588_147_712L,
+            sizeBytes = 2_481_831_936L,
             quantization = "Mixed 2/4/8-bit • CPU + GPU",
             minRamGb = 7.5,
             recommendedRamGb = 10.5,
@@ -186,12 +186,17 @@ object ModelCatalog {
         ),
     )
 
-    fun evaluateCompatibility(model: CatalogModel, specs: DeviceHardwareSpecs): ModelCompatibility {
+    fun evaluateCompatibility(
+        model: CatalogModel,
+        specs: DeviceHardwareSpecs,
+        isInstalled: Boolean = false,
+    ): ModelCompatibility {
         val freeBytes = specs.availableStorageBytes
         val ramGb = specs.totalRamGb
+        val freeRamGb = specs.availableRamGb
         val storageFraction = if (freeBytes <= 0L) 1f else (model.sizeBytes.toFloat() / freeBytes.toFloat()).coerceIn(0f, 1.5f)
-        val hasMinStorage = freeBytes >= (model.sizeBytes + MIN_STORAGE_BUFFER_BYTES)
-        val hasComfortStorage = freeBytes >= (model.sizeBytes + COMFORT_STORAGE_BUFFER_BYTES)
+        val hasMinStorage = isInstalled || freeBytes >= (model.sizeBytes + MIN_STORAGE_BUFFER_BYTES)
+        val hasComfortStorage = isInstalled || freeBytes >= (model.sizeBytes + COMFORT_STORAGE_BUFFER_BYTES)
         val hasMinRam = ramGb >= model.minRamGb
         val hasRecommendedRam = ramGb >= model.recommendedRamGb
 
@@ -242,9 +247,19 @@ object ModelCatalog {
         }
 
         val isTopPick = model.id == "gemma-4-e2b" || (ramGb < 9.5 && model.id == "qwen3-1.7b-int4") || (ramGb < 5.8 && model.id == "qwen3-0.6b-int4")
+        val storageNote = if (isInstalled) {
+            "${formatBytes(freeBytes)} free"
+        } else {
+            "${formatBytes(freeBytes - model.sizeBytes)} free after download"
+        }
+        val lowFreeRamNote = if (freeRamGb > 0.0 && freeRamGb < (model.sizeBytes / DeviceHardwareSpecs.BYTES_PER_GIB) + 0.8) {
+            " • Only ${formatRam(freeRamGb)} free RAM now"
+        } else {
+            ""
+        }
         return ModelCompatibility(
             level = if (isTopPick) CompatibilityLevel.RECOMMENDED else CompatibilityLevel.COMPATIBLE,
-            summary = "Fits well • ${formatRam(ramGb)} RAM, ${formatBytes(freeBytes - model.sizeBytes)} free after download.",
+            summary = "Fits well • ${formatRam(ramGb)} RAM, $storageNote$lowFreeRamNote.",
             storagePercentOfFree = storageFraction,
             hasEnoughStorage = true,
             hasEnoughRam = true,

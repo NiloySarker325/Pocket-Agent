@@ -3,6 +3,7 @@ package com.pocketagent.app.ai
 import android.content.Context
 import android.os.StatFs
 import android.util.Log
+import com.pocketagent.app.data.AgentRuntimeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,10 +91,9 @@ object ModelDownloadManager {
         val partFile = File(appContext.filesDir, "${model.fileName}.part")
         val needed = (model.sizeBytes - partFile.length()).coerceAtLeast(0L) + MIN_BUFFER_BYTES
         if (freeBytes > 0L && freeBytes < needed) {
-            _state.value = ModelDownloadState.Error(
-                model.id,
-                "Not enough storage: need ${ModelCatalog.formatBytes(needed)}, have ${ModelCatalog.formatBytes(freeBytes)} free.",
-            )
+            val msg = "Not enough storage: need ${ModelCatalog.formatBytes(needed)}, have ${ModelCatalog.formatBytes(freeBytes)} free."
+            AgentRuntimeState.recordLog("Model", "Download ${model.name}", msg, isError = true)
+            _state.value = ModelDownloadState.Error(model.id, msg)
             return
         }
 
@@ -105,9 +105,11 @@ object ModelDownloadManager {
                 _state.value = ModelDownloadState.Idle
             } catch (err: Exception) {
                 Log.e(TAG, "Download failed for ${model.fileName}: ${err.message}", err)
+                val msg = err.localizedMessage?.take(400) ?: "Download failed. Check internet and retry."
+                AgentRuntimeState.recordLog("Model", "Download ${model.name}", msg, isError = true)
                 _state.value = ModelDownloadState.Error(
                     model.id,
-                    err.localizedMessage?.take(160) ?: "Download failed. Check internet and retry.",
+                    msg.take(160),
                 )
             } finally {
                 activeCall = null
@@ -242,6 +244,11 @@ object ModelDownloadManager {
                 partFile.delete()
             }
 
+            AgentRuntimeState.recordLog(
+                source = "Model",
+                command = "Download ${model.name}",
+                result = "Saved ${destFile.name} (${ModelCatalog.formatBytes(destFile.length())}).",
+            )
             _state.value = ModelDownloadState.Completed(model.id, model.fileName, destFile.absolutePath)
             onReady(destFile)
         }
