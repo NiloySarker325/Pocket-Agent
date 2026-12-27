@@ -1,0 +1,46 @@
+# Android & Gradle build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.log
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE & local config
+.idea/
+*.iml
+*.ipr
+*.iws
+local.properties
+
+# Secrets, signing keys, and environment files
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+secrets.properties
+google-services.json
+
+# Local LLM model files (download in-app instead of committing)
+*.litertlm
+*.gguf
+*.task
+*.tflite
+*.bin
+*.onnx
+*.part
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
