@@ -529,7 +529,12 @@ class AgentAccessibilityService : AccessibilityService(), DeviceActionBridge {
                             }
                             voiceController?.startListening()
                         },
-                        onSpeak = { text -> voiceController?.speak(text) },
+                        onFollowUpVoice = {
+                            voiceController?.startFollowUpListening(delayMs = 350L)
+                        },
+                        onStopVoice = {
+                            voiceController?.stopListening()
+                        },
                         onHideOverlayTemporarily = {
                             overlayComposeView?.visibility = View.GONE
                         },
@@ -996,7 +1001,8 @@ fun AgentOverlayPanel(
     onCaptureScreen: suspend () -> Bitmap?,
     onInjectText: (String) -> Boolean,
     onStartVoice: ((AgentToolCall, String) -> Unit, (String) -> Unit) -> Unit,
-    onSpeak: (String) -> Unit,
+    onFollowUpVoice: () -> Unit,
+    onStopVoice: () -> Unit,
     onHideOverlayTemporarily: () -> Unit,
     onShowOverlayAgain: () -> Unit,
     onShowSummary: (title: String, body: String, showActions: Boolean, autoHideMs: Long) -> Unit,
@@ -1018,6 +1024,7 @@ fun AgentOverlayPanel(
 
     val executeToolAndReport: suspend (AgentToolCall, String, Boolean) -> Unit = { call, spokenSource, fromVoice ->
         if (call.tool == "dismiss_overlay") {
+            onStopVoice()
             onHideSummary()
             onCollapse()
             onSetBubbleState(VoiceState.IDLE)
@@ -1044,16 +1051,11 @@ fun AgentOverlayPanel(
                 if (call.tool in autoCollapseTools) {
                     onCollapse()
                 }
-                val isShortFeedback = clean.length < 90 &&
-                    call.tool !in setOf("search_memory", "list_memories", "read_notifications", "get_latest_otp", "get_device_status", "read_clipboard")
-                onShowSummary(
-                    "Nexus",
-                    clean,
-                    !isShortFeedback,
-                    if (isShortFeedback) 4500L else 0L,
-                )
-                onSpeak(clean)
+                onHideSummary()
                 onSetBubbleState(VoiceState.IDLE)
+                if (fromVoice) {
+                    onFollowUpVoice()
+                }
             }
         }
     }
@@ -1138,6 +1140,7 @@ fun AgentOverlayPanel(
                                             break
                                         }
                                         "dismiss_overlay" -> {
+                                            onStopVoice()
                                             onHideSummary()
                                             onCollapse()
                                             onSetBubbleState(VoiceState.IDLE)
@@ -1163,6 +1166,7 @@ fun AgentOverlayPanel(
                         }
 
                         val clean = finalSummary.replace("**", "").ifBlank { "Done." }
+                        val awaitingApproval = clean.startsWith("Awaiting your approval")
                         responseText = clean
                         AgentRuntimeState.recordLog(
                             source = if (fromVoice) "Voice-AI" else settings.activeProvider.name,
@@ -1170,9 +1174,16 @@ fun AgentOverlayPanel(
                             result = clean,
                             isError = hadError,
                         )
-                        onShowSummary("Nexus", clean, !hadError, if (hadError) 6000L else 0L)
-                        onSpeak(clean)
-                        onSetBubbleState(if (hadError) VoiceState.ERROR else VoiceState.IDLE)
+                        if (hadError) {
+                            onShowSummary("Nexus Error", clean, false, 4500L)
+                            onSetBubbleState(VoiceState.ERROR)
+                        } else if (!awaitingApproval) {
+                            onHideSummary()
+                            onSetBubbleState(VoiceState.IDLE)
+                            if (fromVoice) {
+                                onFollowUpVoice()
+                            }
+                        }
                     } catch (err: Exception) {
                         val msg = "Agent error: ${err.localizedMessage ?: err::class.java.simpleName}"
                         responseText = msg
@@ -1251,6 +1262,7 @@ fun AgentOverlayPanel(
                         TextButton(
                             onClick = {
                                 activeJob?.cancel()
+                                onStopVoice()
                                 isLoading = false
                                 onSetBubbleState(VoiceState.IDLE)
                                 onHideSummary()
@@ -1259,7 +1271,12 @@ fun AgentOverlayPanel(
                             Text("Stop", color = MaterialTheme.colorScheme.error)
                         }
                     }
-                    TextButton(onClick = onCollapse) {
+                    TextButton(
+                        onClick = {
+                            onStopVoice()
+                            onCollapse()
+                        },
+                    ) {
                         Text("Close")
                     }
                 }
@@ -1510,7 +1527,7 @@ fun AgentOverlayPanel(
                                         responseText = res.replace("**", "")
                                         AgentRuntimeState.recordLog("Approved", approval.call.tool, responseText)
                                         pendingApproval = null
-                                        onShowSummary("Nexus", responseText, false, 3500L)
+                                        onHideSummary()
                                         onSetBubbleState(VoiceState.IDLE)
                                     }
                                 },

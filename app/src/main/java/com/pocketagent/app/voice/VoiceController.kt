@@ -38,6 +38,8 @@ class VoiceController(
     private var usingOnDeviceRecognizer = false
     private var onDeviceUnavailableForSession = false
     private var triedFallbackToDefault = false
+    private var isFollowUpSession = false
+    private var pendingFollowUpRunnable: Runnable? = null
     private var isListening = false
     private var isDestroyed = false
 
@@ -120,10 +122,16 @@ class VoiceController(
         override fun onResults(results: Bundle?) {
             isListening = false
             triedFallbackToDefault = false
+            val wasFollowUp = isFollowUpSession
+            isFollowUpSession = false
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull()?.trim().orEmpty()
             if (best.isBlank()) {
-                onStateChange(VoiceState.ERROR, "Didn't catch that. Tap to try again.")
+                if (wasFollowUp) {
+                    onStateChange(VoiceState.IDLE, "Ready")
+                } else {
+                    onStateChange(VoiceState.ERROR, "Didn't catch that. Tap to try again.")
+                }
                 return
             }
             onStateChange(VoiceState.PROCESSING, "\"$best\"")
@@ -164,6 +172,18 @@ class VoiceController(
                     SpeechRecognizer.ERROR_AUDIO,
                 )
 
+            // If this was an automatic follow-up listen and the user stayed silent, stop cleanly
+            if (isFollowUpSession && error in setOf(
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                )
+            ) {
+                isFollowUpSession = false
+                triedFallbackToDefault = false
+                onStateChange(VoiceState.IDLE, "Ready")
+                return
+            }
+
             if (shouldFallback && !isDestroyed) {
                 triedFallbackToDefault = true
                 onStateChange(VoiceState.LISTENING, "Retrying with default voice...")
@@ -171,6 +191,7 @@ class VoiceController(
                 return
             }
 
+            isFollowUpSession = false
             triedFallbackToDefault = false
             onStateChange(VoiceState.ERROR, message)
         }
@@ -185,6 +206,7 @@ class VoiceController(
     fun startListening() {
         mainHandler.post {
             if (isDestroyed) return@post
+            cancelPendingFollowUp()
             if (!hasMicrophonePermission()) {
                 onStateChange(VoiceState.ERROR, "Mic permission needed. Open Nexus app to allow.")
                 return@post
@@ -200,9 +222,38 @@ class VoiceController(
                 return@post
             }
 
+            isFollowUpSession = false
             triedFallbackToDefault = false
             startListeningInternal(forceStandard = false)
         }
+    }
+
+    /**
+     * Opens a follow-up voice window after a task completes. If no command is
+     * spoken before timeout, stops silently and returns to IDLE.
+     */
+    fun startFollowUpListening(delayMs: Long = 350L) {
+        mainHandler.post {
+            if (isDestroyed || !hasMicrophonePermission()) return@post
+            cancelPendingFollowUp()
+            if (ttsReady) {
+                runCatching { tts?.stop() }
+            }
+            val runnable = Runnable {
+                pendingFollowUpRunnable = null
+                if (isDestroyed || isListening || !hasMicrophonePermission()) return@Runnable
+                isFollowUpSession = true
+                triedFallbackToDefault = false
+                startListeningInternal(forceStandard = false)
+            }
+            pendingFollowUpRunnable = runnable
+            mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(0L))
+        }
+    }
+
+    private fun cancelPendingFollowUp() {
+        pendingFollowUpRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingFollowUpRunnable = null
     }
 
     private fun startListeningInternal(forceStandard: Boolean) {
@@ -239,6 +290,8 @@ class VoiceController(
 
     fun stopListening() {
         mainHandler.post {
+            cancelPendingFollowUp()
+            isFollowUpSession = false
             isListening = false
             runCatching { recognizer?.stopListening() }
             runCatching { recognizer?.cancel() }
@@ -262,6 +315,8 @@ class VoiceController(
 
     fun destroy() {
         isDestroyed = true
+        cancelPendingFollowUp()
+        isFollowUpSession = false
         mainHandler.removeCallbacksAndMessages(null)
         destroyRecognizerOnly()
         runCatching { tts?.stop() }
